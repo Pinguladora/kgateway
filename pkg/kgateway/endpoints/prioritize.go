@@ -11,7 +11,6 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"istio.io/api/label"
 	"istio.io/api/networking/v1alpha3"
-	istioslices "istio.io/istio/pkg/slices"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/kgateway-dev/kgateway/v2/pkg/kgateway/utils"
@@ -253,13 +252,27 @@ func lbWeight(ep *envoyendpointv3.LbEndpoint) uint32 {
 
 // ensure we don't send invalid endpoints to envoy and cause NACKs
 func filterInvalidEps(eps []ir.EndpointWithMd) []ir.EndpointWithMd {
-	return istioslices.Filter(eps, func(ewm ir.EndpointWithMd) bool {
-		sock := ewm.GetEndpoint().GetAddress().GetSocketAddress()
-		if sock != nil && sock.GetAddress() == "" {
-			return false
+	// Most backends have no invalid endpoints, so return the input untouched
+	// rather than allocating and copying a full slice every call.
+	firstBad := -1
+	for i := range eps {
+		if sock := eps[i].GetEndpoint().GetAddress().GetSocketAddress(); sock != nil && sock.GetAddress() == "" {
+			firstBad = i
+			break
 		}
-		return true
-	})
+	}
+	if firstBad == -1 {
+		return eps
+	}
+	out := make([]ir.EndpointWithMd, firstBad, len(eps)-1)
+	copy(out, eps[:firstBad])
+	for i := firstBad + 1; i < len(eps); i++ {
+		if sock := eps[i].GetEndpoint().GetAddress().GetSocketAddress(); sock != nil && sock.GetAddress() == "" {
+			continue
+		}
+		out = append(out, eps[i])
+	}
+	return out
 }
 
 func getEndpoints(eps []ir.EndpointWithMd, lbinfo LoadBalancingInfo) []*envoyendpointv3.LocalityLbEndpoints {
