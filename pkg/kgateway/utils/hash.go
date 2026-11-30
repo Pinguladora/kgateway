@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"io"
 	"math"
+	"sync"
 
 	envoycorev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	"google.golang.org/protobuf/proto"
@@ -30,12 +31,20 @@ func HashStringField(hasher io.Writer, value string) {
 	hasher.Write([]byte{0})
 }
 
+// hashBufPool reuses the scratch buffer across calls. A fixed [1024]byte array
+// escapes to the heap here because the marshaled bytes flow into the hash.Hash
+// interface, so it allocated 1KB on every call. A pooled buffer removes that.
+var hashBufPool = sync.Pool{New: func() any { b := make([]byte, 0, 1024); return &b }}
+
 func HashProtoWithHasher(hasher hash.Hash, resource proto.Message) {
-	var buffer [1024]byte
+	bufp := hashBufPool.Get().(*[]byte)
 	mo := proto.MarshalOptions{Deterministic: true}
-	buf := buffer[:0]
-	out, _ := mo.MarshalAppend(buf, resource)
+	out, _ := mo.MarshalAppend((*bufp)[:0], resource)
 	_, _ = hasher.Write(out)
+	// Keep the backing array, grown or not, for the next call. hasher.Write
+	// copies into the hash state and does not retain out.
+	*bufp = out
+	hashBufPool.Put(bufp)
 }
 
 func HashMetadata(newhash func() hash.Hash64, md *envoycorev3.Metadata) uint64 {
